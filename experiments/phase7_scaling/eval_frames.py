@@ -47,6 +47,7 @@ sys.path.insert(0, _REPO)
 sys.path.insert(0, _HERE)
 
 import eval_auc as EA                       # load_model / MODEL_DIR / CELLS / T7 — eval == train
+from src.utils.data.jet_features import standard_features
 from src.utils.data.streaming_jetclass import StreamingJetClassDataset
 
 JET_PT_RANGE = (500.0, 1000.0)              # JetClass jet selection (GeV)
@@ -102,13 +103,17 @@ def jet_kinematics(P, valid):
     return pT, torch.asinh(pz / pT.clamp(min=1e-12)), E ** 2 - px ** 2 - py ** 2 - pz ** 2
 
 
-def model_input(raw, P, valid, norm_dict):
-    """Rebuild the normalised model input exactly as the dataset's _norm() does."""
+def model_input(raw, P, valid, norm_dict, standard=False):
+    """Rebuild the normalised model input exactly as the dataset's _emit() does. standard=True
+    (--features 17) recomputes ParT's jet-relative features from the TRANSFORMED particles."""
     x = raw.clone()
     x[..., :4] = to_coords(P)
     x[~valid] = 0.0                                    # padding stays exactly zero (all features)
+    std = torch.from_numpy(standard_features(x.cpu().numpy())).to(x.device) if standard else None
     x[..., 0] = x[..., 0] / norm_dict['pT'][0]         # NORMALIZE = [True, False, False, True]:
     x[..., 3] = x[..., 3] / norm_dict['energy'][0]     # pT and E divided by their means, eta/phi raw
+    if std is not None:
+        x = torch.cat([x[..., :4], std.to(x.dtype)], -1)
     return x.float()
 
 
@@ -146,7 +151,7 @@ def load_raw(val_dir, feats, norm, max_jets, workers):
 
 
 @torch.no_grad()
-def predict(model, raw, norm, device, bs, fn=None, v=None):
+def predict(model, raw, norm, device, bs, fn=None, v=None, standard=False):
     probs = []
     for i in range(0, len(raw), bs):
         x = raw[i:i + bs].to(device, torch.float64)
@@ -154,7 +159,7 @@ def predict(model, raw, norm, device, bs, fn=None, v=None):
         P = to_cart(x[..., :4])
         if fn is not None:
             P = fn(P, v)
-        inp = model_input(x, P, valid, norm).to(device)
+        inp = model_input(x, P, valid, norm, standard).to(device)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
             logits = model(inp)
         probs.append(torch.softmax(logits.float(), 1).cpu())
@@ -195,7 +200,7 @@ def main():
     p.add_argument("--tag", default=None)
     p.add_argument("--models", nargs="+", default=["part", "lorentzpart"], choices=["part", "lorentzpart"])
     p.add_argument("--protocols", nargs="+", default=["scratch", "jepa"], choices=["scratch", "jepa"])
-    p.add_argument("--features", type=int, default=14, choices=[4, 14])
+    p.add_argument("--features", type=int, default=14, choices=[4, 14, 17], help="MUST match training")
     p.add_argument("--common-scale", action="store_true", help="MUST match training")
     p.add_argument("--cartesian-mv", action="store_true", help="MUST match training")
     p.add_argument("--bool-padding-mask", action="store_true", help="MUST match training")
@@ -219,7 +224,8 @@ def main():
         "model_input() replicates NORMALIZE=[T,F,F,T]; update it if the training normalisation changed"
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     feats = EA.T7.FEATURES[args.features]
-    n_extra = len(feats) - 4
+    n_extra = EA.T7.n_extra_for(args.features)
+    std = args.features == 17
     norm = EA.T7.NORM_DICT_COMMON if args.common_scale else EA.T7.NORM_DICT
     sfx = f"_{args.tag}" if args.tag else ""
     out = args.out or os.path.join(_HERE, "results", f"frames_{args.scale}{sfx}.csv")
@@ -247,12 +253,12 @@ def main():
                 if not os.path.exists(ckpt):
                     print(f"{run}: no checkpoint — skipped"); continue
                 model = EA.load_model(model_name, ckpt, n_extra, device, args.cartesian_mv,
-                                      args.bool_padding_mask)
-                base = predict(model, raw, norm, device, args.batch_size)
+                                      args.bool_padding_mask, args.features)
+                base = predict(model, raw, norm, device, args.batch_size, standard=std)
                 base_pred = base.argmax(1)
                 for fam, fn, v in settings:
                     probs = base if fn is None else predict(model, raw, norm, device,
-                                                            args.batch_size, fn, v)
+                                                            args.batch_size, fn, v, std)
                     auc, acc, flip = scores(y, probs, base_pred)
                     eta_ok, pt_ok = ok[(fam, v)]
                     m = inside[(fam, v)]

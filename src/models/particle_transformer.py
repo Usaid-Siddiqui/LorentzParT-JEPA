@@ -61,13 +61,17 @@ class ParticleTransformerEncoder(nn.Module):
         expansion_factor: int = 4,
         pair_embed_dims: List[int] = [64, 64, 64],
         ragged_pair_embed: bool = False,
-        num_extra_features: int = 0
+        num_extra_features: int = 0,
+        embed_four_vector: bool = True
     ):
         super(ParticleTransformerEncoder, self).__init__()
         # Extra per-particle scalar features (displacement / PID) are concatenated to the
         # 4-vector before projection. 0 = 4-vector only (backward-compatible).
         self.num_extra_features = num_extra_features
-        self.proj = nn.Linear(4 + num_extra_features, embed_dim)
+        # embed_four_vector=False: embed only the extras (the published-ParT 17-feature input). The
+        # 4-vector then feeds just the interaction features and the padding mask, as in Qu et al.
+        self.embed_four_vector = embed_four_vector
+        self.proj = nn.Linear(4 * embed_four_vector + num_extra_features, embed_dim)
         self.ragged_pair_embed = ragged_pair_embed
         embed_cls = RaggedInteractionEmbedding if ragged_pair_embed else InteractionEmbedding
         self.interaction_embed = embed_cls(
@@ -104,7 +108,9 @@ class ParticleTransformerEncoder(nn.Module):
 
         # Concatenate extra per-particle scalar features (displacement / PID) if present.
         # extras.to(x.dtype) aligns dtypes for the cat under autocast (harmless when both fp32).
-        if self.num_extra_features > 0 and extras is not None:
+        if not self.embed_four_vector:
+            x = extras.to(x.dtype)                          # (B, N, num_extra_features)
+        elif self.num_extra_features > 0 and extras is not None:
             x = torch.cat([x, extras.to(x.dtype)], dim=-1)  # (B, N, 4 + num_extra_features)
 
         # Project input features to embedding dimension
@@ -182,7 +188,8 @@ class ParticleTransformer(nn.Module):
         inference: Optional[bool] = False,
         ragged_pair_embed: Optional[bool] = None,
         num_extra_features: Optional[int] = None,
-        bool_padding_mask: Optional[bool] = None
+        bool_padding_mask: Optional[bool] = None,
+        embed_four_vector: bool = True
     ):
         super(ParticleTransformer, self).__init__()
 
@@ -239,7 +246,8 @@ class ParticleTransformer(nn.Module):
             expansion_factor=self.expansion_factor,
             pair_embed_dims=self.pair_embed_dims,
             ragged_pair_embed=self.ragged_pair_embed,
-            num_extra_features=self.num_extra_features
+            num_extra_features=self.num_extra_features,
+            embed_four_vector=embed_four_vector
         )
 
         # For self-supervised learning

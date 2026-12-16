@@ -26,6 +26,8 @@ import numpy as np
 import torch
 from torch.utils.data import IterableDataset, get_worker_info
 
+from .jet_features import standard_features as _standard_features
+
 KINEMATIC = ['part_pt', 'part_eta', 'part_phi', 'part_energy']
 LABELS = ['label_QCD', 'label_Hbb', 'label_Hcc', 'label_Hgg', 'label_H4q',
           'label_Hqql', 'label_Zqq', 'label_Wqq', 'label_Tbqq', 'label_Tbl']
@@ -78,6 +80,8 @@ class StreamingJetClassDataset(IterableDataset):
         mask_mode: Optional[str] = None,           # None → (X,y); 'random'/'biased' → (X,y,mask_idx) for JEPA/MAE
         num_mask: int = 1,
         chunk_reader: Optional[Callable] = None,   # injectable for testing; default = uproot
+        standard_features: bool = False,           # append ParT's 17 jet-relative features (jet_features.py)
+        boost_aug: float = 0.0,                    # training only: boost each jet along z by y ~ U(-a, a)
     ):
         super().__init__()
         files = sorted(glob.glob(os.path.join(data_dir, '*.root')))
@@ -97,6 +101,10 @@ class StreamingJetClassDataset(IterableDataset):
         self.num_mask = num_mask
         self.epoch = 0
         self._read = chunk_reader or _uproot_chunk_reader
+        if (standard_features or boost_aug) and mask_mode is not None:
+            raise ValueError('standard_features / boost_aug are for supervised training only')
+        self.standard_features = standard_features
+        self.boost_aug = boost_aug
         self._means = np.array([norm_dict[k][0] for k in ['pT', 'eta', 'phi', 'energy']], np.float32)
         self._stds = np.array([1.0, norm_dict['eta'][1], norm_dict['phi'][1], 1.0], np.float32)
 
@@ -122,6 +130,16 @@ class StreamingJetClassDataset(IterableDataset):
                 part[:, i] = (part[:, i] - self._means[i]) / self._stds[i]
         return part
 
+    @staticmethod
+    def _boost_z(part: np.ndarray, y: float):
+        """In place: boost the raw (pT, eta, phi, E) of every real particle along the beam by
+        rapidity y. pT and phi are unchanged; only the 4-vector is touched (as in eval_frames)."""
+        v = part[:, 3] > 0
+        pT, eta, E = (part[v, i].astype(np.float64) for i in (0, 1, 3))
+        pz = pT * np.sinh(eta)
+        part[v, 3] = np.cosh(y) * E + np.sinh(y) * pz
+        part[v, 1] = np.arcsinh((np.sinh(y) * E + np.cosh(y) * pz) / np.maximum(pT, 1e-12))
+
     def _pick_mask(self, valid: np.ndarray, nrng: np.random.Generator) -> np.ndarray:
         """Which particle(s) to mask — mirrors NpyJetClassDataset (random / high-pT-biased)."""
         k = self.num_mask
@@ -139,7 +157,12 @@ class StreamingJetClassDataset(IterableDataset):
         """(P,F) raw particles + (10,) label → the trainer tuple. Masking (for JEPA/MAE) is applied
         on RAW particles, then the 4-vector columns are normalized (matches NpyJetClassDataset)."""
         if self.mask_mode is None:
+            if self.boost_aug:
+                self._boost_z(part, nrng.uniform(-self.boost_aug, self.boost_aug))
+            std = _standard_features(part) if self.standard_features else None
             self._norm(part)
+            if std is not None:     # 4-vector stays first (processor, padding mask), then the 17
+                part = np.concatenate([part[:, :4], std], axis=1)
             return torch.from_numpy(part), torch.from_numpy(y)
         valid = np.where(part[:, 3] > 0)[0]                 # energy>0 = real particle
         mask_idx = self._pick_mask(valid, nrng)

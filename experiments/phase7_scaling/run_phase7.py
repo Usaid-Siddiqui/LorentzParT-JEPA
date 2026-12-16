@@ -78,7 +78,10 @@ def parse_args():
     p.add_argument('--seeds', nargs='+', type=int, default=[42])
     p.add_argument('--models', nargs='+', default=['part', 'lorentzpart'], choices=['part', 'lorentzpart'])
     p.add_argument('--protocols', nargs='+', default=['scratch', 'jepa'], choices=['scratch', 'jepa'])
-    p.add_argument('--features', type=int, default=14, choices=[4, 14])
+    p.add_argument('--features', type=int, default=14, choices=[4, 14, 17],
+                   help='17 = published-ParT jet-relative input (part, scratch only)')
+    p.add_argument('--boost-aug', type=float, default=0.0,
+                   help='train-set longitudinal-boost augmentation, y ~ U(-a, a) (scratch only)')
     p.add_argument('--nproc', type=int, default=2, help="GPUs (torchrun --nproc_per_node)")
     p.add_argument('--steps-per-epoch', type=int, default=None, help="override configs for this scale")
     p.add_argument('--num-epochs', type=int, default=None)
@@ -121,6 +124,8 @@ def torchrun(args, model, protocol, run_name, seed, weights=None):
         cmd += ['--cartesian-mv']
     if args.bool_padding_mask:
         cmd += ['--bool-padding-mask']
+    if args.boost_aug:
+        cmd += ['--boost-aug', str(args.boost_aug)]
     print(f"\n[run] {run_name}\n  {' '.join(cmd)}", flush=True)
     try:
         subprocess.run(cmd, cwd=_REPO, check=True)

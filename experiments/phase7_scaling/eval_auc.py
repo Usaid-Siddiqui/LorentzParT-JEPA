@@ -65,11 +65,14 @@ def background_rejection(t, p):
     return out
 
 
-def load_model(model, ckpt, n_extra, device, cartesian_mv=False, bool_padding_mask=False):
+def load_model(model, ckpt, n_extra, device, cartesian_mv=False, bool_padding_mask=False,
+               features=14):
     # cartesian_mv has NO parameters, so load_state_dict cannot detect a mismatch — it must
     # mirror the flag the run was trained with, or the predictions are silently wrong.
     extra = dict(cartesian_mv=cartesian_mv) if model == 'lorentzpart' else {}
     extra['bool_padding_mask'] = bool_padding_mask     # changes outputs; also has no parameters
+    if features == 17:
+        extra['embed_four_vector'] = False             # published-ParT input: embed the 17 only
     m = MODEL_CLS[model](**T7.ARCH, num_cls_layers=2, num_classes=10,
                          ragged_pair_embed=True, num_extra_features=n_extra, **extra)
     m.load_state_dict(torch.load(ckpt, map_location=device))
@@ -77,9 +80,10 @@ def load_model(model, ckpt, n_extra, device, cartesian_mv=False, bool_padding_ma
 
 
 @torch.no_grad()
-def evaluate(m, val_dir, feats, device, max_jets, bs, workers, norm_dict):
+def evaluate(m, val_dir, feats, device, max_jets, bs, workers, norm_dict, standard_features=False):
     ds = StreamingJetClassDataset(val_dir, particle_features=feats, norm_dict=norm_dict,
-                                  normalize=T7.NORMALIZE, mask_mode=None, seed=0)
+                                  normalize=T7.NORMALIZE, mask_mode=None, seed=0,
+                                  standard_features=standard_features)
     dl = DataLoader(ds, batch_size=bs, num_workers=workers)
     probs, trues, n = [], [], 0
     for X, y in dl:
@@ -116,11 +120,14 @@ def main():
     p.add_argument("--logs-dir", default="./logs")
     p.add_argument("--scale", required=True, help="100m / 10m / ...")
     p.add_argument("--seeds", nargs="+", type=int, default=[42])
-    p.add_argument("--features", type=int, default=14, choices=[4, 14])
+    p.add_argument("--features", type=int, default=14, choices=[4, 14, 17], help="MUST match training")
     p.add_argument("--max-jets", type=int, default=500000, help="cap val jets for a stable AUC")
     p.add_argument("--batch-size", type=int, default=512)
     p.add_argument("--num-workers", type=int, default=4)
     p.add_argument("--tag", default=None, help="run-name suffix used at training time, e.g. 'fixed'")
+    p.add_argument("--models", nargs="+", default=["part", "lorentzpart"], choices=["part", "lorentzpart"])
+    p.add_argument("--protocols", nargs="+", default=["scratch", "jepa"], choices=["scratch", "jepa"])
+    p.add_argument("--out", default=None, help="CSV path (default results/eval_<scale><_tag>_<data dir>.csv)")
     p.add_argument("--common-scale", action="store_true",
                    help="MUST match training: Phase 8 pT/E common-scale normalisation")
     p.add_argument("--cartesian-mv", action="store_true",
@@ -134,7 +141,7 @@ def main():
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     feats = T7.FEATURES[args.features]
-    n_extra = len(feats) - 4
+    n_extra = T7.n_extra_for(args.features)
 
     names = [n for n, _, _ in SIGNALS]
     header = f"{'cell':22}{'seed':>6}{'AUC':>8}{'acc':>8}" + "".join(f"{n:>9}" for n in names)
@@ -143,6 +150,8 @@ def main():
           + "".join(f"{PUBLISHED[n]:>9}" for n in names))
     rows, agg = [], {}
     for model, proto in CELLS:
+        if model not in args.models or proto not in args.protocols:
+            continue
         aucs, accs = [], []
         for seed in args.seeds:
             run = f"{model}_{proto}_{args.scale}_seed{seed}{sfx}"
@@ -151,9 +160,9 @@ def main():
                 print(f"{model+'_'+proto:26}{seed:>6}{'— (no ckpt)':>30}")
                 continue
             auc, acc, n, rej, n_qcd = evaluate(load_model(model, ckpt, n_extra, device, args.cartesian_mv,
-                                              args.bool_padding_mask),
+                                              args.bool_padding_mask, args.features),
                                    args.val_dir, feats, device, args.max_jets,
-                                   args.batch_size, args.num_workers, norm)
+                                   args.batch_size, args.num_workers, norm, args.features == 17)
             aucs.append(auc); accs.append(acc)
             print(f"{model+'_'+proto:22}{seed:>6}{auc:>8.4f}{acc:>8.4f}"
                   + "".join(f"{rej[k][0]:>9.0f}" for k in names), flush=True)
@@ -173,7 +182,7 @@ def main():
 
     if rows:
         tag_dir = os.path.basename(os.path.normpath(args.val_dir))
-        out = os.path.join(_HERE, "results", f"eval_{args.scale}{sfx}_{tag_dir}.csv")
+        out = args.out or os.path.join(_HERE, "results", f"eval_{args.scale}{sfx}_{tag_dir}.csv")
         os.makedirs(os.path.dirname(out), exist_ok=True)
         with open(out, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=rows[0].keys()); w.writeheader(); w.writerows(rows)

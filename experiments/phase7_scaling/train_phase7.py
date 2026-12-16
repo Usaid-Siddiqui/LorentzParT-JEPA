@@ -34,7 +34,14 @@ from src.utils.data.streaming_jetclass import StreamingJetClassDataset, KINEMATI
 DISPLACEMENT = ['part_d0val', 'part_d0err', 'part_dzval', 'part_dzerr']
 PID = ['part_charge', 'part_isChargedHadron', 'part_isNeutralHadron',
        'part_isPhoton', 'part_isElectron', 'part_isMuon']
-FEATURES = {4: KINEMATIC, 14: KINEMATIC + DISPLACEMENT + PID}
+# 17 = published-ParT input: read the same raw 14 columns, the loader turns them into ParT's 17
+# jet-relative features (src/utils/data/jet_features.py) and ParT embeds only those.
+FEATURES = {4: KINEMATIC, 14: KINEMATIC + DISPLACEMENT + PID, 17: KINEMATIC + DISPLACEMENT + PID}
+
+
+def n_extra_for(features):
+    """Model input columns after the 4-vector."""
+    return 17 if features == 17 else len(FEATURES[features]) - 4
 
 NORM_DICT = {'pT': (92.72917175292969, 105.83937072753906),
              'eta': (0.0005733045982196927, 0.9174848794937134),
@@ -72,7 +79,8 @@ def parse_args():
     p.add_argument('--val-dir', required=True)
     p.add_argument('--config', required=True, help='train-recipe yaml (train: section)')
     p.add_argument('--run-name', required=True)
-    p.add_argument('--features', type=int, default=14, choices=[4, 14])
+    p.add_argument('--features', type=int, default=14, choices=[4, 14, 17],
+                   help='17 = published-ParT jet-relative features (part, scratch only)')
     p.add_argument('--weights', default=None, help='JEPA encoder checkpoint (jepa_finetune only)')
     p.add_argument('--num-classes', type=int, default=10)
     p.add_argument('--seed', type=int, default=42)
@@ -84,7 +92,14 @@ def parse_args():
                    help='Phase 8: feed embed_vector (E,px,py,pz); lorentzpart only, needs --common-scale')
     p.add_argument('--bool-padding-mask', action='store_true',
                    help='Phase 8: exclude padded slots from attention (the float mask ADDED +1 to them)')
-    return p.parse_args()
+    p.add_argument('--boost-aug', type=float, default=0.0,
+                   help='train-set augmentation: boost each jet along z by y ~ U(-a, a) (scratch only)')
+    args = p.parse_args()
+    if (args.features == 17 or args.boost_aug) and args.protocol != 'scratch':
+        p.error('--features 17 and --boost-aug are for --protocol scratch')
+    if args.features == 17 and args.model != 'part':
+        p.error('--features 17 is the published-ParT input: --model part only')
+    return args
 
 
 def build_model(args, n_extra):
@@ -97,6 +112,8 @@ def build_model(args, n_extra):
     cls = ParticleTransformer if args.model == 'part' else LorentzParT
     extra = {} if args.model == 'part' else dict(cartesian_mv=args.cartesian_mv)
     extra['bool_padding_mask'] = args.bool_padding_mask
+    if args.features == 17:
+        extra['embed_four_vector'] = False
     return cls(**ARCH, num_cls_layers=2, num_classes=args.num_classes,
                ragged_pair_embed=True, num_extra_features=n_extra, **extra,
                weights=args.weights if args.protocol == 'jepa_finetune' else None)
@@ -108,6 +125,8 @@ def run_meta(args, tcfg):
                 common_scale=args.common_scale, cartesian_mv=args.cartesian_mv,
                 num_epochs=tcfg.num_epochs, steps_per_epoch=tcfg.steps_per_epoch,
                 weights=os.path.basename(args.weights) if args.weights else None)
+    if args.boost_aug:
+        meta['boost_aug'] = args.boost_aug        # only when ON, like bool_padding_mask below
     if args.bool_padding_mask:
         # recorded only when ON, so checkpoints written before this flag existed (float mask)
         # still match and can be resumed; an ON run can never resume an OFF checkpoint.
@@ -156,14 +175,15 @@ def main():
     device = torch.device(f'cuda:{local_rank}' if torch.cuda.is_available() else 'cpu')
 
     feats = FEATURES[args.features]
-    n_extra = len(feats) - 4
+    n_extra = n_extra_for(args.features)
     is_jepa = args.protocol == 'jepa_pretrain'
     mask_mode = 'biased' if is_jepa else None
 
     ds_kw = dict(particle_features=feats,
                  norm_dict=NORM_DICT_COMMON if args.common_scale else NORM_DICT,
-                 normalize=NORMALIZE, mask_mode=mask_mode, seed=args.seed)
-    train_ds = StreamingJetClassDataset(args.train_dir, **ds_kw)
+                 normalize=NORMALIZE, mask_mode=mask_mode, seed=args.seed,
+                 standard_features=args.features == 17)
+    train_ds = StreamingJetClassDataset(args.train_dir, boost_aug=args.boost_aug, **ds_kw)
     val_ds = StreamingJetClassDataset(args.val_dir, **ds_kw)
 
     with open(args.config) as f:
@@ -199,6 +219,7 @@ def main():
         print(f"[phase7] {args.run_name}: model={args.model} protocol={args.protocol} "
               f"features={args.features} (n_extra={n_extra}) common_scale={args.common_scale} "
               f"cartesian_mv={args.cartesian_mv} bool_padding_mask={args.bool_padding_mask} "
+              f"boost_aug={args.boost_aug} "
               f"world_size={world_size} "
               f"steps/epoch={tcfg.steps_per_epoch} epochs={tcfg.num_epochs} "
               f"T_max={(tcfg.scheduler or {}).get('T_max')} amp={tcfg.amp}", flush=True)
