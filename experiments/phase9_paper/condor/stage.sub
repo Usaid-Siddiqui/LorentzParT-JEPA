@@ -1,0 +1,20 @@
+# One Phase 9 stage as one job on one GPU. Pick the stage when submitting:
+#   condor_submit -a STAGE=smoke stage.sub
+# Stages: see run_paper_exps.sh. Submit the next one only after this one has finished.
+executable        = lane.sh
+arguments         = $(STAGE)
+environment       = "W=/shared/usiddiqui/lptj_paper"
++SingularityImage = "/cvmfs/unpacked.cern.ch/registry.hub.docker.com/cmsml/cmsml:3.11-cuda"
+request_gpus      = 1
+request_cpus      = 8
+request_memory    = 28 GB
+request_disk      = 10 GB
+output            = logs/$(STAGE).$(ClusterId).out
+error             = logs/$(STAGE).$(ClusterId).err
+log               = logs/phase9.log
+transfer_output_files = status.txt
+# A failed or repeatedly restarted job is held (and keeps no GPU) until you look at it.
+on_exit_hold         = ExitCode =!= 0
+periodic_hold        = NumJobStarts >= 3
+periodic_hold_reason = "started 3 times without finishing"
+queue
