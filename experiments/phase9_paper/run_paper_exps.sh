@@ -27,31 +27,34 @@ SEEDS="42 123 456"
 R=experiments/phase7_scaling/results
 PY=${PY:-python}
 
-SWEEP="$PY experiments/phase7_scaling/run_phase7.py --val-dir $VAL --nproc 1 --protocols scratch --common-scale"
+SWEEP="run $PY experiments/phase7_scaling/run_phase7.py --val-dir $VAL --nproc 1 --protocols scratch --common-scale"
 TEN="--train-dir $TRAIN10 --scale 10m --seeds $SEEDS --steps-per-epoch 20000 --num-epochs 4"
 
 step() { echo; echo "=================== $(date '+%F %T')  $*"; }
+# Run a command; on failure log it and count it, so the job exits nonzero (and HTCondor holds it).
+NFAIL=0
+run() { "$@"; local rc=$?; [ $rc -eq 0 ] || { NFAIL=$((NFAIL + 1)); echo "[FAILED] exit $rc from: $*"; }; }
 
 # eval_auc on the test set unless its CSV exists. Args: out-csv, then eval_auc flags.
 auc() { local out=$1; shift
   if [ -f "$out" ]; then echo "[skip] $out exists"; return; fi
-  $PY experiments/phase7_scaling/eval_auc.py --val-dir "$TEST" --protocols scratch --out "$out" "$@"; }
+  run $PY experiments/phase7_scaling/eval_auc.py --val-dir "$TEST" --protocols scratch --out "$out" "$@"; }
 # eval_frames on the test set unless its CSV exists.
 frames() { local out=$1; shift
   if [ -f "$out" ]; then echo "[skip] $out exists"; return; fi
-  $PY experiments/phase7_scaling/eval_frames.py --val-dir "$TEST" --protocols scratch --out "$out" "$@"; }
+  run $PY experiments/phase7_scaling/eval_frames.py --val-dir "$TEST" --protocols scratch --out "$out" "$@"; }
 
 smoke() {
   step "smoke: GPU, unit tests, 300 real training steps (17 features), eval on real test jets"
-  $PY -c "import torch; print('torch', torch.__version__, torch.cuda.get_device_name(0))"
-  $PY experiments/phase9_paper/test_paper_exps.py | tail -1
+  run $PY -c "import torch; print('torch', torch.__version__, torch.cuda.get_device_name(0))"
+  run $PY experiments/phase9_paper/test_paper_exps.py
   local t0=$SECONDS
   $SWEEP --train-dir $TRAIN10 --scale smoke --seeds 1 --models part --features 17 \
       --steps-per-epoch 300 --num-epochs 1 --tag smoke
   echo "[smoke] 300 training steps + validation took $((SECONDS - t0)) s"
-  $PY experiments/phase7_scaling/eval_auc.py --val-dir "$TEST" --protocols scratch --models part \
+  run $PY experiments/phase7_scaling/eval_auc.py --val-dir "$TEST" --protocols scratch --models part \
       --scale smoke --seeds 1 --tag smoke --features 17 --common-scale --max-jets 20000 --out /tmp/smoke_auc.csv
-  $PY experiments/phase7_scaling/eval_frames.py --val-dir "$TEST" --protocols scratch --models part \
+  run $PY experiments/phase7_scaling/eval_frames.py --val-dir "$TEST" --protocols scratch --models part \
       --scale smoke --seeds 1 --tag smoke --features 17 --common-scale --max-jets 2000 --out /tmp/smoke_frames.csv
   rm -f logs/ParticleTransformer/*/part_scratch_smoke_seed1_smoke*
   step "smoke done"
@@ -99,4 +102,5 @@ for s in $STAGES; do
   declare -F "$s" > /dev/null || { echo "unknown stage: $s"; exit 2; }
 done
 for s in $STAGES; do "$s"; done
-step "ALL DONE: $STAGES"
+step "ALL DONE: $STAGES  ($NFAIL failed commands)"
+exit $((NFAIL > 0))

@@ -172,6 +172,7 @@ def main():
 
     print(f"\n{'='*60}\nPhase 7 [{args.scale}{sfx}]: {n_done} run, {n_skip} skipped, {n_fail} failed "
           f"in {(time.monotonic()-t0)/60:.1f} min.", flush=True)
+    sys.exit(1 if n_fail else 0)
 
 
 if __name__ == '__main__':
