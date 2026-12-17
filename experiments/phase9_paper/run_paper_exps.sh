@@ -18,7 +18,9 @@
 set -u
 cd "$(dirname "$0")/../.."
 
-TRAIN10=${TRAIN10:-/shared/usiddiqui/LPTJ_100M/train_10M}
+# The original train_10M links point through /home/jovyan/shared, which jobs cannot see; this copy
+# of the links points at the same train_100M files through /shared.
+TRAIN10=${TRAIN10:-/shared/usiddiqui/lptj_paper/train_10M}
 TRAIN100=${TRAIN100:-/shared/usiddiqui/LPTJ_100M/train_100M}
 VAL=${VAL:-/shared/usiddiqui/val_5M}
 TEST=${TEST:-/shared/usiddiqui/LPTJ_100M/test_20M}
