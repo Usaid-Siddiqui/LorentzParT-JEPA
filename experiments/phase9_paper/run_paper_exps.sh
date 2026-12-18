@@ -103,6 +103,9 @@ STAGES=${*:-"train10_std17 frames10_early train10_mvoff train10_aug eval10 train
 for s in $STAGES; do
   declare -F "$s" > /dev/null || { echo "unknown stage: $s"; exit 2; }
 done
-for s in $STAGES; do "$s"; done
+for s in $STAGES; do
+  "$s"
+  [ $NFAIL -eq 0 ] || { echo "[STOP] $s had failures; later stages not run"; break; }
+done
 step "ALL DONE: $STAGES  ($NFAIL failed commands)"
 exit $((NFAIL > 0))

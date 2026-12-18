@@ -1,6 +1,7 @@
-# One Phase 9 stage as one job on one GPU. Pick the stage when submitting:
+# Phase 9 stages as one job on one GPU. Pick the stage(s) when submitting:
 #   condor_submit -a STAGE=smoke stage.sub
-# Stages: see run_paper_exps.sh. Submit the next one only after this one has finished.
+#   condor_submit -a 'STAGE=train100_part_s123 train100_part_s456' stage.sub   (run in order)
+# Stages: see run_paper_exps.sh. The job stops at the first stage that fails.
 executable        = lane.sh
 arguments         = $(STAGE)
 environment       = "W=/shared/usiddiqui/lptj_paper"
@@ -9,12 +10,15 @@ request_gpus      = 1
 request_cpus      = 8
 request_memory    = 28 GB
 request_disk      = 10 GB
-output            = logs/$(STAGE).$(ClusterId).out
-error             = logs/$(STAGE).$(ClusterId).err
+output            = logs/$(ClusterId).out
+error             = logs/$(ClusterId).err
 log               = logs/phase9.log
 transfer_output_files = status.txt
 # A failed or repeatedly restarted job is held (and keeps no GPU) until you look at it.
 on_exit_hold         = ExitCode =!= 0
-periodic_hold        = NumJobStarts >= 3
-periodic_hold_reason = "started 3 times without finishing"
+periodic_hold        = NumJobStarts >= 5
+periodic_hold_reason = "started 5 times without finishing"
+# The pool holds every job at 48 h. Stages resume (finished cells skip, the current one restarts from
+# its last epoch), so release those holds automatically.
+periodic_release     = (NumJobStarts < 5) && regexp("48 hours", HoldReason)
 queue
