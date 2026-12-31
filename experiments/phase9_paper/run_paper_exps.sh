@@ -6,11 +6,14 @@
 #   P1-a  raw-input ParT + longitudinal-boost augmentation    10M x 3 seeds   tag aug
 #   P1-b  two more 100M seeds of ParT and LorentzParT scratch  tag fixed
 #   P2    test-set AUC/rejection + frame robustness for every scratch cell
+#   P3-a  LorentzParT + the same boost augmentation           10M x 3 seeds   tag aug
+#   P3-b  raw-input ParT + boost augmentation                100M x 3 seeds   tag aug
 #
 # Usage: run_paper_exps.sh [stage ...]   (no stage = all of them, in order, on one GPU)
 #   stages: smoke train10_std17 frames10_early train10_mvoff train10_aug eval10
 #           train100_part_s123 train100_part_s456 train100_lpt_s123 train100_lpt_s456 eval100
-# On the UA cluster, condor/stage.sub runs ONE stage as ONE single-GPU job.
+#           train10_lptaug eval10_lptaug train100_aug_s42 train100_aug_s123 train100_aug_s456 eval100_aug
+# On the UA cluster, condor/stage.sub runs the given stages in order as ONE single-GPU job.
 #
 # Resumable: training cells that finished are skipped, unfinished ones resume from their last epoch,
 # and an eval whose output CSV exists is skipped. A stopped run is resumed by starting it again.
@@ -99,7 +102,27 @@ eval100() {
   frames $R/frames_100m_fixed_test.csv --scale 100m --seeds $SEEDS --tag fixed --common-scale --cartesian-mv
 }
 
-STAGES=${*:-"train10_std17 frames10_early train10_mvoff train10_aug eval10 train100_part_s123 train100_part_s456 train100_lpt_s123 train100_lpt_s456 eval100"}
+# P3: architecture vs augmentation. Same settings as the un-augmented cells, plus --boost-aug.
+train10_lptaug() { step "P3-a  LorentzParT + boost augmentation, 10M"
+                   $SWEEP $TEN --models lorentzpart --cartesian-mv --boost-aug $AUG --tag aug; }
+eval10_lptaug() {
+  step "P3-a  10M test-set evals, LorentzParT + augmentation"
+  frames $R/frames_10m_lptaug_test.csv --scale 10m --seeds $SEEDS --tag aug --common-scale --cartesian-mv --models lorentzpart
+  auc $R/eval_10m_lptaug_test5M.csv    --scale 10m --seeds $SEEDS --tag aug --common-scale --cartesian-mv --models lorentzpart --max-jets 5000000
+}
+train100_aug() { step "P3-b  100M ParT + boost augmentation, seed $1"
+                 $SWEEP --train-dir $TRAIN100 --scale 100m --steps-per-epoch 20000 --num-epochs 30 \
+                     --models part --boost-aug $AUG --tag aug --seeds $1; }
+train100_aug_s42()  { train100_aug 42; }
+train100_aug_s123() { train100_aug 123; }
+train100_aug_s456() { train100_aug 456; }
+eval100_aug() {
+  step "P3-b  100M test-set evals, ParT + augmentation"
+  frames $R/frames_100m_aug_test.csv --scale 100m --seeds $SEEDS --tag aug --common-scale --models part
+  auc $R/eval_100m_aug_test20M.csv   --scale 100m --seeds $SEEDS --tag aug --common-scale --models part --max-jets 20000000
+}
+
+STAGES=${*:-"train10_std17 frames10_early train10_mvoff train10_aug eval10 train100_part_s123 train100_part_s456 train100_lpt_s123 train100_lpt_s456 eval100 train10_lptaug eval10_lptaug train100_aug_s42 train100_aug_s123 train100_aug_s456 eval100_aug"}
 for s in $STAGES; do
   declare -F "$s" > /dev/null || { echo "unknown stage: $s"; exit 2; }
 done
